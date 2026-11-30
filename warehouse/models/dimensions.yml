@@ -1,0 +1,14 @@
+version: 2
+models:
+  - name: dim_client
+    columns:
+      - name: client_sk
+        data_tests: [not_null, unique]
+  - name: dim_produit
+    columns:
+      - name: produit_sk
+        data_tests: [not_null, unique]
+  - name: dim_categorie
+    columns:
+      - name: categorie_id
+        data_tests: [not_null, unique]

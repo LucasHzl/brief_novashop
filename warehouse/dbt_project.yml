@@ -1,0 +1,10 @@
+name: novashop
+version: "1.0.0"
+config-version: 2
+profile: novashop
+model-paths: ["models"]
+snapshot-paths: ["snapshots"]
+
+models:
+  novashop:
+    +materialized: table

@@ -9,6 +9,7 @@ CLIENT_COLUMNS = (
     "code_postal", "date_naissance", "updated_at",
 )
 PRODUCT_COLUMNS = ("produit_id", "libelle", "categorie_id", "prix", "updated_at")
+SALE_COLUMNS = ("vente_id", "date_vente", "client_id", "produit_id", "quantite", "montant")
 
 
 def parse_integer(value, column):
@@ -108,3 +109,34 @@ def parse_product(row, category_ids):
         cents,
         parse_updated_at(updated_at),
     )
+
+
+def parse_sale(row, client_ids, prices):
+    sale_id, sold_on, client_id, product_id, quantity, amount = row
+    client_id = parse_integer(client_id, "client_id")
+    product_id = parse_integer(product_id, "produit_id")
+    if client_id not in client_ids:
+        raise ValueError(f"Client inconnu : {client_id}")
+    if product_id not in prices:
+        raise ValueError(f"Produit inconnu : {product_id}")
+    try:
+        sold_on = date.fromisoformat(sold_on.strip())
+    except ValueError as error:
+        raise ValueError("Format de date_vente invalide") from error
+    if sold_on > date.today():
+        raise ValueError("date_vente est dans le futur")
+    quantity = parse_integer(quantity, "quantite")
+    if quantity <= 0:
+        raise ValueError("quantite doit être strictement positive")
+    try:
+        amount = Decimal(amount.strip())
+    except InvalidOperation as error:
+        raise ValueError("Format de montant invalide") from error
+    if not amount.is_finite() or not 0 <= amount < 10**10:
+        raise ValueError("montant doit tenir dans numeric(12, 2) et être positif ou nul")
+    cents = amount.quantize(Decimal("0.01"))
+    if cents != amount:
+        raise ValueError("montant doit avoir au plus deux décimales")
+    if abs(cents - quantity * prices[product_id]) > Decimal("0.01"):
+        raise ValueError("montant incohérent avec quantite × prix")
+    return parse_integer(sale_id, "vente_id"), sold_on, client_id, product_id, quantity, cents

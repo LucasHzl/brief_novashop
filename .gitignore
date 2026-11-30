@@ -1,3 +1,6 @@
 .env
 __pycache__/
 /data/rejects/
+/warehouse/target/
+/warehouse/logs/
+/warehouse/.user.yml

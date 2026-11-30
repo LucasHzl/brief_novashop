@@ -10,16 +10,18 @@ from transformations import (
     CATEGORY_COLUMNS,
     CLIENT_COLUMNS,
     PRODUCT_COLUMNS,
+    SALE_COLUMNS,
     newest_clients,
     parse_category,
     parse_client,
     parse_product,
+    parse_sale,
 )
 
 
 ROOT = Path(__file__).resolve().parent
-SOURCE = ROOT / "data/input/lot1"
-REJECTS = ROOT / "data/rejects/lot1"
+SOURCE = ROOT / "data/input"
+REJECTS = ROOT / "data/rejects"
 
 UPSERT_CATEGORIES = """
 INSERT INTO oltp.categories AS cible (categorie_id, libelle, updated_at)
@@ -72,6 +74,12 @@ WHERE EXCLUDED.updated_at >= cible.updated_at
       IS DISTINCT FROM (EXCLUDED.libelle, EXCLUDED.categorie_id, EXCLUDED.prix, EXCLUDED.updated_at)
 """
 
+INSERT_SALES = """
+INSERT INTO oltp.ventes (vente_id, date_vente, client_id, produit_id, quantite, montant)
+VALUES (%s, %s, %s, %s, %s, %s)
+ON CONFLICT (vente_id) DO NOTHING
+"""
+
 
 def read_csv(source, columns, parse_row):
     records = []
@@ -91,16 +99,17 @@ def read_csv(source, columns, parse_row):
     return records, rejects
 
 
-def prepare_lot(existing_category_ids=()):
+def prepare_lot(lot="lot1", existing_category_ids=()):
+    directory = SOURCE / lot
     categories, category_rejects = read_csv(
-        SOURCE / "categories.csv", CATEGORY_COLUMNS, parse_category
+        directory / "categories.csv", CATEGORY_COLUMNS, parse_category
     )
-    clients, client_rejects = read_csv(SOURCE / "clients.csv", CLIENT_COLUMNS, parse_client)
+    clients, client_rejects = read_csv(directory / "clients.csv", CLIENT_COLUMNS, parse_client)
     unique_clients = newest_clients(clients)
     category_ids = set(existing_category_ids)
     category_ids.update(row[0] for row in categories)
     products, product_rejects = read_csv(
-        SOURCE / "produits.csv", PRODUCT_COLUMNS, partial(parse_product, category_ids=category_ids)
+        directory / "produits.csv", PRODUCT_COLUMNS, partial(parse_product, category_ids=category_ids)
     )
     batches = {
         "categories": (categories, category_rejects, UPSERT_CATEGORIES),
@@ -108,6 +117,15 @@ def prepare_lot(existing_category_ids=()):
         "produits": (products, product_rejects, UPSERT_PRODUCTS),
     }
     return batches, len(clients) - len(unique_clients)
+
+
+def prepare_sales(lot, client_ids, prices):
+    records, rejects = read_csv(
+        SOURCE / lot / "ventes.csv",
+        SALE_COLUMNS,
+        partial(parse_sale, client_ids=client_ids, prices=prices),
+    )
+    return records, rejects, INSERT_SALES
 
 
 def write_rejects(destination, rejects):
@@ -127,7 +145,7 @@ def write_rejects(destination, rejects):
         temporary_path.unlink(missing_ok=True)
 
 
-def connect_postgres():
+def connect_postgres(*, database=None):
     import psycopg
 
     password = os.environ.get("POSTGRES_PASSWORD")
@@ -146,35 +164,51 @@ def connect_postgres():
     return psycopg.connect(
         host=os.environ.get("PGHOST", "127.0.0.1"),
         port=os.environ.get("PGPORT", "5433"),
-        dbname=os.environ.get("PGDATABASE", "novashop_oltp"),
+        dbname=database or os.environ.get("PGDATABASE", "novashop_oltp"),
         user=os.environ.get("PGUSER", "postgres"),
         password=password,
         connect_timeout=5,
     )
 
 
-def load_lot():
+def write_batch(cursor, lot, table, batch):
+    records, rejects, query = batch
+    write_rejects(REJECTS / lot / f"{table}.csv", rejects)
+    cursor.executemany(query, records)
+    return cursor.rowcount
+
+
+def load_lot(lot="lot1"):
     written = {}
     with connect_postgres() as connection, connection.cursor() as cursor:
         cursor.execute("SELECT categorie_id FROM oltp.categories FOR KEY SHARE")
-        batches, duplicates = prepare_lot(category_id for (category_id,) in cursor)
-        for table, (records, rejects, query) in batches.items():
-            write_rejects(REJECTS / f"{table}.csv", rejects)
-            cursor.executemany(query, records)
-            written[table] = cursor.rowcount
+        batches, duplicates = prepare_lot(lot, (category_id for (category_id,) in cursor))
+        for table, batch in batches.items():
+            written[table] = write_batch(cursor, lot, table, batch)
+        if lot == "lot2":
+            cursor.execute("SELECT client_id FROM oltp.clients FOR KEY SHARE")
+            client_ids = {client_id for (client_id,) in cursor}
+            cursor.execute("SELECT produit_id, prix FROM oltp.produits FOR SHARE")
+            batches["ventes"] = prepare_sales(lot, client_ids, dict(cursor))
+            written["ventes"] = write_batch(cursor, lot, "ventes", batches["ventes"])
     return batches, duplicates, written
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Charger le lot 1 dans la base OLTP")
+    parser = argparse.ArgumentParser(description="Charger un lot dans la base OLTP")
+    parser.add_argument("--lot", choices=("lot1", "lot2"), default="lot1")
     parser.add_argument("--dry-run", action="store_true", help="Valider le CSV sans écrire")
     args = parser.parse_args()
 
     if args.dry_run:
-        batches, duplicates = prepare_lot()
+        batches, duplicates = prepare_lot(args.lot)
+        if args.lot == "lot2":
+            client_ids = {row[0] for row in batches["clients"][0]}
+            prices = {row[0]: row[3] for row in batches["produits"][0]}
+            batches["ventes"] = prepare_sales(args.lot, client_ids, prices)
         written = {}
     else:
-        batches, duplicates, written = load_lot()
+        batches, duplicates, written = load_lot(args.lot)
 
     for table, (records, rejects, _) in batches.items():
         message = f"{table} : {len(records)} lignes valides, {len(rejects)} rejets"
