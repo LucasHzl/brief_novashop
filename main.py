@@ -2,14 +2,24 @@ import argparse
 import csv
 import json
 import os
-from datetime import datetime
+from functools import partial
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from transformations import (
+    CATEGORY_COLUMNS,
+    CLIENT_COLUMNS,
+    PRODUCT_COLUMNS,
+    newest_clients,
+    parse_category,
+    parse_client,
+    parse_product,
+)
+
+
 ROOT = Path(__file__).resolve().parent
-SOURCE = ROOT / "data/input/lot1/categories.csv"
-REJECTS = ROOT / "data/rejects/lot1/categories.csv"
-COLUMNS = ("categorie_id", "libelle", "updated_at")
+SOURCE = ROOT / "data/input/lot1"
+REJECTS = ROOT / "data/rejects/lot1"
 
 UPSERT_CATEGORIES = """
 INSERT INTO oltp.categories AS cible (categorie_id, libelle, updated_at)
@@ -23,47 +33,81 @@ WHERE EXCLUDED.updated_at >= cible.updated_at
       IS DISTINCT FROM (EXCLUDED.libelle, EXCLUDED.updated_at)
 """
 
+UPSERT_CLIENTS = """
+INSERT INTO oltp.clients AS cible (
+    client_id, nom, prenom, email, telephone, adresse, ville,
+    code_postal, date_naissance, updated_at
+)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+ON CONFLICT (client_id) DO UPDATE
+SET nom = EXCLUDED.nom,
+    prenom = EXCLUDED.prenom,
+    email = EXCLUDED.email,
+    telephone = EXCLUDED.telephone,
+    adresse = EXCLUDED.adresse,
+    ville = EXCLUDED.ville,
+    code_postal = EXCLUDED.code_postal,
+    date_naissance = EXCLUDED.date_naissance,
+    updated_at = EXCLUDED.updated_at,
+    date_traitement = EXCLUDED.date_traitement
+WHERE EXCLUDED.updated_at >= cible.updated_at
+  AND (cible.nom, cible.prenom, cible.email, cible.telephone, cible.adresse,
+       cible.ville, cible.code_postal, cible.date_naissance, cible.updated_at)
+      IS DISTINCT FROM
+      (EXCLUDED.nom, EXCLUDED.prenom, EXCLUDED.email, EXCLUDED.telephone, EXCLUDED.adresse,
+       EXCLUDED.ville, EXCLUDED.code_postal, EXCLUDED.date_naissance, EXCLUDED.updated_at)
+"""
 
-def parse_category(row):
-    if len(row) != len(COLUMNS):
-        raise ValueError("Nombre de colonnes incorrect")
-
-    raw_id, raw_label, raw_updated_at = row
-    try:
-        category_id = int(raw_id)
-    except ValueError as error:
-        raise ValueError("categorie_id doit être un entier") from error
-    if not -(2**31) <= category_id < 2**31:
-        raise ValueError("categorie_id hors plage du type integer")
-
-    label = " ".join(raw_label.split())
-    if not label:
-        raise ValueError("Libellé vide")
-    if "\x00" in label:
-        raise ValueError("Caractère nul dans le libellé")
-
-    try:
-        updated_at = datetime.strptime(raw_updated_at.strip(), "%Y-%m-%d %H:%M:%S")
-    except ValueError as error:
-        raise ValueError("Format de updated_at invalide") from error
-
-    return category_id, label, updated_at
+UPSERT_PRODUCTS = """
+INSERT INTO oltp.produits AS cible (produit_id, libelle, categorie_id, prix, updated_at)
+VALUES (%s, %s, %s, %s, %s)
+ON CONFLICT (produit_id) DO UPDATE
+SET libelle = EXCLUDED.libelle,
+    categorie_id = EXCLUDED.categorie_id,
+    prix = EXCLUDED.prix,
+    updated_at = EXCLUDED.updated_at,
+    date_traitement = EXCLUDED.date_traitement
+WHERE EXCLUDED.updated_at >= cible.updated_at
+  AND (cible.libelle, cible.categorie_id, cible.prix, cible.updated_at)
+      IS DISTINCT FROM (EXCLUDED.libelle, EXCLUDED.categorie_id, EXCLUDED.prix, EXCLUDED.updated_at)
+"""
 
 
-def read_categories(source):
-    categories = []
+def read_csv(source, columns, parse_row):
+    records = []
     rejects = []
     with source.open(encoding="utf-8-sig", newline="") as csv_file:
         reader = csv.reader(csv_file, strict=True)
-        if next(reader, None) != list(COLUMNS):
+        if next(reader, None) != list(columns):
             raise ValueError(f"En-tête inattendu dans {source.name}")
 
         for row in reader:
             try:
-                categories.append(parse_category(row))
+                if len(row) != len(columns):
+                    raise ValueError("Nombre de colonnes incorrect")
+                records.append(parse_row(row))
             except ValueError as error:
                 rejects.append((reader.line_num, row, str(error)))
-    return categories, rejects
+    return records, rejects
+
+
+def prepare_lot(existing_category_ids=()):
+    categories, category_rejects = read_csv(
+        SOURCE / "categories.csv", CATEGORY_COLUMNS, parse_category
+    )
+    clients, client_rejects = read_csv(SOURCE / "clients.csv", CLIENT_COLUMNS, parse_client)
+    unique_clients = newest_clients(clients)
+    category_ids = set(existing_category_ids)
+    category_ids.update(row[0] for row in categories)
+    products, product_rejects = read_csv(
+        SOURCE / "produits.csv", PRODUCT_COLUMNS, partial(parse_product, category_ids=category_ids)
+    )
+    batches = {
+        "categories": (categories, category_rejects, UPSERT_CATEGORIES),
+        "clients": (unique_clients, client_rejects, UPSERT_CLIENTS),
+        "produits": (products, product_rejects, UPSERT_PRODUCTS),
+    }
+    return batches, len(clients) - len(unique_clients)
 
 
 def write_rejects(destination, rejects):
@@ -83,7 +127,7 @@ def write_rejects(destination, rejects):
         temporary_path.unlink(missing_ok=True)
 
 
-def load_categories(categories):
+def connect_postgres():
     import psycopg
 
     password = os.environ.get("POSTGRES_PASSWORD")
@@ -99,30 +143,46 @@ def load_categories(categories):
                 None,
             )
 
-    with psycopg.connect(
+    return psycopg.connect(
         host=os.environ.get("PGHOST", "127.0.0.1"),
         port=os.environ.get("PGPORT", "5433"),
         dbname=os.environ.get("PGDATABASE", "novashop_oltp"),
         user=os.environ.get("PGUSER", "postgres"),
         password=password,
         connect_timeout=5,
-    ) as connection:
-        with connection.cursor() as cursor:
-            cursor.executemany(UPSERT_CATEGORIES, categories)
-            return cursor.rowcount
+    )
+
+
+def load_lot():
+    written = {}
+    with connect_postgres() as connection, connection.cursor() as cursor:
+        cursor.execute("SELECT categorie_id FROM oltp.categories FOR KEY SHARE")
+        batches, duplicates = prepare_lot(category_id for (category_id,) in cursor)
+        for table, (records, rejects, query) in batches.items():
+            write_rejects(REJECTS / f"{table}.csv", rejects)
+            cursor.executemany(query, records)
+            written[table] = cursor.rowcount
+    return batches, duplicates, written
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Charger les catégories du lot 1")
+    parser = argparse.ArgumentParser(description="Charger le lot 1 dans la base OLTP")
     parser.add_argument("--dry-run", action="store_true", help="Valider le CSV sans écrire")
     args = parser.parse_args()
 
-    categories, rejects = read_categories(SOURCE)
-    print(f"{len(categories)} catégories valides, {len(rejects)} lignes rejetées", flush=True)
-    if not args.dry_run:
-        write_rejects(REJECTS, rejects)
-        written = load_categories(categories)
-        print(f"{written} catégories insérées ou mises à jour")
+    if args.dry_run:
+        batches, duplicates = prepare_lot()
+        written = {}
+    else:
+        batches, duplicates, written = load_lot()
+
+    for table, (records, rejects, _) in batches.items():
+        message = f"{table} : {len(records)} lignes valides, {len(rejects)} rejets"
+        if table == "clients":
+            message += f", {duplicates} doublons écartés"
+        if table in written:
+            message += f", {written[table]} lignes insérées ou mises à jour"
+        print(message)
 
 
 if __name__ == "__main__":
