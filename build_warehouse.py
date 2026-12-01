@@ -3,7 +3,7 @@ import os
 import subprocess
 
 from etl_journal import JournalETL
-from main import ROOT, postgres_password
+from main import ROOT, postgres_options, postgres_setting
 
 
 def build_warehouse(*, echec_test=False):
@@ -14,11 +14,12 @@ def build_warehouse(*, echec_test=False):
 
         env = os.environ.copy()
         if not env.get("DBT_ENV_SECRET_POSTGRES_PASSWORD"):
-            password = postgres_password()
+            password = postgres_setting("POSTGRES_PASSWORD")
             if not password:
                 raise RuntimeError("Mot de passe PostgreSQL absent")
             env["DBT_ENV_SECRET_POSTGRES_PASSWORD"] = password
         env.setdefault("DBT_LOG_PATH", str(ROOT / "warehouse" / "logs"))
+        env["PGOPTIONS"] = postgres_options()
 
         subprocess.run(
             [

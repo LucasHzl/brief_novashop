@@ -57,13 +57,8 @@ d’importer le lot 2. Le script Python copie les quatre tables dans le schéma
 et la table de faits sont vides tant que l’OLTP ne contient aucune vente.
 
 ```sh
-uv run stage_warehouse.py && (
-  . ./.env
-  export DBT_ENV_SECRET_POSTGRES_PASSWORD="$POSTGRES_PASSWORD"
-  export DBT_LOG_PATH=warehouse/logs
-  uvx --from 'dbt-core==1.12.7' --with 'dbt-postgres==1.11.0' dbt build \
-    --project-dir warehouse --profiles-dir warehouse
-)
+uv run stage_warehouse.py &&
+uv run build_warehouse.py
 ```
 
 Le premier chargement doit produire 500 clients, 80 produits et 8 catégories.
@@ -241,4 +236,49 @@ Le rejeu du lot 2 laisse les données métier identiques. La tâche
 
 ```sh
 tail -n 1 logs/etl_log.csv
+```
+
+## Configurer les rôles PostgreSQL
+
+`engineer` possède les bases et les objets NovaShop. `analyst` peut se
+connecter à l’OLAP et lire les tables métier de `dwh`, y compris les futures
+tables créées par `engineer`. Les schémas techniques `staging` et
+`dwh_snapshots` sont réservés à l’exploitation. Les comptes nominatifs sont
+`lucas_engineer` et `lucas_analyst`.
+
+Appliquer la configuration sur l’instance existante depuis la racine du dépôt.
+
+```sh
+docker compose exec -T postgres psql -X -U postgres -d postgres \
+  -f - < sql/access/setup_roles.sql &&
+(grep -qx 'NOVASHOP_PG_ROLE=engineer' .env ||
+  printf '\nNOVASHOP_PG_ROLE=engineer\n' >> .env)
+```
+
+Les scripts ETL et dbt utilisent alors `engineer` comme rôle effectif.
+Relancer la construction avant le contrôle des droits pour vérifier que dbt
+recrée ses tables sous ce rôle.
+
+```sh
+uv run stage_warehouse.py &&
+uv run build_warehouse.py &&
+docker compose exec -T postgres psql -X -U postgres -d postgres \
+  -f - < sql/access/verify_roles.sql
+```
+
+Attribuer un mot de passe à chaque compte avec les invites de PostgreSQL.
+
+```sh
+docker compose exec postgres psql -X -U postgres -d postgres -c '\password lucas_engineer'
+docker compose exec postgres psql -X -U postgres -d postgres -c '\password lucas_analyst'
+```
+
+Tester la connexion analyste avec le même mot de passe sur les deux bases.
+La requête OLAP compte 5 000 ventes après le lot 2. La connexion OLTP est refusée.
+
+```sh
+docker compose exec postgres psql -X -h 127.0.0.1 -W -U lucas_analyst \
+  -d novashop_olap -c 'SELECT count(*) FROM dwh.fct_ventes;'
+docker compose exec postgres psql -X -h 127.0.0.1 -W -U lucas_analyst \
+  -d novashop_oltp -c 'SELECT 1;'
 ```

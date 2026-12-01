@@ -158,21 +158,28 @@ def write_rejects(destination, rejects):
         temporary_path.unlink(missing_ok=True)
 
 
-def postgres_password():
-    password = os.environ.get("POSTGRES_PASSWORD")
+def postgres_setting(name):
+    value = os.environ.get(name)
     env_path = ROOT / ".env"
-    if password is None and env_path.is_file():
+    if value is None and env_path.is_file():
         with env_path.open(encoding="utf-8") as env_file:
-            password = next(
+            value = next(
                 (
                     line.partition("=")[2].strip()
                     for line in env_file
-                    if line.startswith("POSTGRES_PASSWORD=")
+                    if line.startswith(f"{name}=")
                 ),
                 None,
             )
 
-    return password
+    return value
+
+
+def postgres_options():
+    options = os.environ.get("PGOPTIONS", "")
+    if postgres_setting("NOVASHOP_PG_ROLE") == "engineer":
+        return f"{options} -c role=engineer".strip()
+    return options
 
 
 def connect_postgres(*, database=None):
@@ -183,7 +190,8 @@ def connect_postgres(*, database=None):
         port=os.environ.get("PGPORT", "5433"),
         dbname=database or os.environ.get("PGDATABASE", "novashop_oltp"),
         user=os.environ.get("PGUSER", "postgres"),
-        password=postgres_password(),
+        password=postgres_setting("POSTGRES_PASSWORD"),
+        options=postgres_options(),
         connect_timeout=5,
     )
 
