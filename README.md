@@ -135,3 +135,27 @@ SQL
 Le lot 2 donne 655 jours, du 15 janvier 2024 au 30 octobre 2025, et 5 000
 ventes pour une quantité totale de 12 429 et un montant total de 746 503,79.
 Relancer `dbt build` sur les mêmes données doit donner les mêmes résultats.
+
+## Consulter le journal ETL
+
+Le chargement OLTP et la copie vers `staging` ajoutent leurs résultats dans
+`logs/etl_log.csv`. Le premier écrit une ligne par CSV lu et le second une
+ligne par table source copiée. Les horodatages sont en UTC. Les lignes
+traitées comprennent les doublons et les rejets lus dans le CSV. Le message
+indique le nombre d’écritures effectives. Une relance sans écriture ni rejet
+est marquée `skip` côté OLTP. Une simulation avec `--dry-run` sert à contrôler
+les entrées avant chargement.
+
+Depuis la racine du dépôt, sur la base contenant déjà le lot 2, exécuter :
+
+```sh
+uv run main.py --lot lot2 &&
+uv run stage_warehouse.py &&
+head -n 1 logs/etl_log.csv &&
+tail -n 8 logs/etl_log.csv
+```
+
+Le journal doit montrer quatre lignes `skip` pour la relance OLTP et quatre
+lignes `ok` pour la copie, dont 5 000 ventes. Si la connexion ou le chargement
+échoue, le journal indique `error` et la commande renvoie un code d’échec.
+`ETL_LOG_PATH` permet de choisir un autre fichier de journal.

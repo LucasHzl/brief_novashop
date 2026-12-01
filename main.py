@@ -2,10 +2,12 @@ import argparse
 import csv
 import json
 import os
+from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from etl_journal import JournalETL
 from transformations import (
     CATEGORY_COLUMNS,
     CLIENT_COLUMNS,
@@ -81,7 +83,11 @@ ON CONFLICT (vente_id) DO NOTHING
 """
 
 
-def read_csv(source, columns, parse_row):
+def read_csv(source, columns, parse_row, *, journal=None):
+    entry = (
+        journal.commencer(str(source.relative_to(ROOT)), f"oltp.{source.stem}")
+        if journal is not None else None
+    )
     records = []
     rejects = []
     with source.open(encoding="utf-8-sig", newline="") as csv_file:
@@ -96,20 +102,26 @@ def read_csv(source, columns, parse_row):
                 records.append(parse_row(row))
             except ValueError as error:
                 rejects.append((reader.line_num, row, str(error)))
+    if entry is not None:
+        entry.traitees = len(records) + len(rejects)
+        entry.rejetees = len(rejects)
     return records, rejects
 
 
-def prepare_lot(lot="lot1", existing_category_ids=()):
+def prepare_lot(lot="lot1", existing_category_ids=(), *, journal=None):
     directory = SOURCE / lot
     categories, category_rejects = read_csv(
-        directory / "categories.csv", CATEGORY_COLUMNS, parse_category
+        directory / "categories.csv", CATEGORY_COLUMNS, parse_category, journal=journal
     )
-    clients, client_rejects = read_csv(directory / "clients.csv", CLIENT_COLUMNS, parse_client)
+    clients, client_rejects = read_csv(
+        directory / "clients.csv", CLIENT_COLUMNS, parse_client, journal=journal
+    )
     unique_clients = newest_clients(clients)
     category_ids = set(existing_category_ids)
     category_ids.update(row[0] for row in categories)
     products, product_rejects = read_csv(
-        directory / "produits.csv", PRODUCT_COLUMNS, partial(parse_product, category_ids=category_ids)
+        directory / "produits.csv", PRODUCT_COLUMNS,
+        partial(parse_product, category_ids=category_ids), journal=journal,
     )
     batches = {
         "categories": (categories, category_rejects, UPSERT_CATEGORIES),
@@ -119,11 +131,12 @@ def prepare_lot(lot="lot1", existing_category_ids=()):
     return batches, len(clients) - len(unique_clients)
 
 
-def prepare_sales(lot, client_ids, prices):
+def prepare_sales(lot, client_ids, prices, *, journal=None):
     records, rejects = read_csv(
         SOURCE / lot / "ventes.csv",
         SALE_COLUMNS,
         partial(parse_sale, client_ids=client_ids, prices=prices),
+        journal=journal,
     )
     return records, rejects, INSERT_SALES
 
@@ -171,26 +184,38 @@ def connect_postgres(*, database=None):
     )
 
 
-def write_batch(cursor, lot, table, batch):
+def write_batch(cursor, lot, table, batch, journal):
     records, rejects, query = batch
     write_rejects(REJECTS / lot / f"{table}.csv", rejects)
     cursor.executemany(query, records)
-    return cursor.rowcount
+    written = cursor.rowcount
+    entry = journal.entrees[f"oltp.{table}"]
+    entry.fin = datetime.now(timezone.utc)
+    entry.statut = "ok" if written or rejects else "skip"
+    entry.message = f"{written} écritures, {len(rejects)} rejets"
+    return written
 
 
 def load_lot(lot="lot1"):
     written = {}
-    with connect_postgres() as connection, connection.cursor() as cursor:
+    with (
+        JournalETL("charger_oltp") as journal,
+        connect_postgres() as connection,
+        connection.cursor() as cursor,
+    ):
         cursor.execute("SELECT categorie_id FROM oltp.categories FOR KEY SHARE")
-        batches, duplicates = prepare_lot(lot, (category_id for (category_id,) in cursor))
+        batches, duplicates = prepare_lot(
+            lot, (category_id for (category_id,) in cursor), journal=journal
+        )
         for table, batch in batches.items():
-            written[table] = write_batch(cursor, lot, table, batch)
+            written[table] = write_batch(cursor, lot, table, batch, journal)
         if lot == "lot2":
             cursor.execute("SELECT client_id FROM oltp.clients FOR KEY SHARE")
             client_ids = {client_id for (client_id,) in cursor}
             cursor.execute("SELECT produit_id, prix FROM oltp.produits FOR SHARE")
-            batches["ventes"] = prepare_sales(lot, client_ids, dict(cursor))
-            written["ventes"] = write_batch(cursor, lot, "ventes", batches["ventes"])
+            prices = {product_id: price for product_id, price in cursor}
+            batches["ventes"] = prepare_sales(lot, client_ids, prices, journal=journal)
+            written["ventes"] = write_batch(cursor, lot, "ventes", batches["ventes"], journal)
     return batches, duplicates, written
 
 

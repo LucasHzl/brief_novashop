@@ -4,3 +4,4 @@ __pycache__/
 /warehouse/target/
 /warehouse/logs/
 /warehouse/.user.yml
+/logs/
