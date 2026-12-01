@@ -6,3 +6,4 @@ sources:
       - name: categories
       - name: clients
       - name: produits
+      - name: ventes

@@ -1,0 +1,28 @@
+version: 2
+models:
+  - name: fct_ventes
+    description: Une ligne par vente, associée aux versions client et produit courantes au chargement.
+    columns:
+      - name: vente_id
+        data_tests: [not_null, unique]
+      - name: date_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_id
+      - name: client_sk
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_client')
+                field: client_sk
+      - name: produit_sk
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_produit')
+                field: produit_sk

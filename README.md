@@ -51,9 +51,10 @@ transaction. Une relance du même lot laisse les données identiques inchangées
 ## Historiser les dimensions
 
 Après le chargement OLTP du lot 1, exécuter les commandes suivantes avant
-d’importer le lot 2. Le script Python copie les trois tables dans le schéma
+d’importer le lot 2. Le script Python copie les quatre tables dans le schéma
 `staging` de la base OLAP. dbt historise les clients et les produits dans
-`dwh_snapshots`, puis construit et teste les trois dimensions dans `dwh`.
+`dwh_snapshots`, puis construit et teste les modèles dans `dwh`. Le calendrier
+et la table de faits sont vides tant que l’OLTP ne contient aucune vente.
 
 ```sh
 uv run stage_warehouse.py && (
@@ -107,3 +108,30 @@ des dimensions de la section précédente.
 | Clients | 595 | 550 | 45 |
 | Produits | 95 | 85 | 10 |
 | Catégories | 9 | 9 | 0 |
+
+## Vérifier les ventes dans l’entrepôt
+
+`dwh.dim_date` contient un jour par date entre la première et la dernière
+vente, y compris les jours sans vente. Le numéro de jour de la semaine suit la
+convention ISO, du lundi (1) au dimanche (7).
+
+`dwh.fct_ventes` contient une ligne par vente, avec sa quantité et son
+montant. Au premier chargement de chaque vente, dbt fixe les clés de version
+client et produit à partir des dimensions courantes. Les exécutions
+incrémentales ajoutent les identifiants de vente encore absents.
+
+Après la copie vers `staging` et le `dbt build`, vérifier les volumes et les
+totaux en base OLAP.
+
+```sh
+docker compose exec -T postgres psql -U postgres -d novashop_olap <<'SQL'
+SELECT count(*) AS jours, min(date_jour) AS debut, max(date_jour) AS fin
+FROM dwh.dim_date;
+SELECT count(*) AS ventes, sum(quantite) AS quantite, sum(montant) AS montant
+FROM dwh.fct_ventes;
+SQL
+```
+
+Le lot 2 donne 655 jours, du 15 janvier 2024 au 30 octobre 2025, et 5 000
+ventes pour une quantité totale de 12 429 et un montant total de 746 503,79.
+Relancer `dbt build` sur les mêmes données doit donner les mêmes résultats.

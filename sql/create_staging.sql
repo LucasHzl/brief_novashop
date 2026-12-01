@@ -26,3 +26,12 @@ CREATE TABLE IF NOT EXISTS staging.produits (
     prix numeric(12, 2) NOT NULL,
     updated_at timestamp NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS staging.ventes (
+    vente_id integer PRIMARY KEY,
+    date_vente date NOT NULL,
+    client_id integer NOT NULL,
+    produit_id integer NOT NULL,
+    quantite integer NOT NULL,
+    montant numeric(12, 2) NOT NULL
+);

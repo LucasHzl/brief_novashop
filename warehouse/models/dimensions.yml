@@ -12,3 +12,7 @@ models:
     columns:
       - name: categorie_id
         data_tests: [not_null, unique]
+  - name: dim_date
+    columns:
+      - name: date_id
+        data_tests: [not_null, unique]

@@ -4,13 +4,14 @@ from pathlib import Path
 from psycopg import sql
 
 from main import connect_postgres
-from transformations import CATEGORY_COLUMNS, CLIENT_COLUMNS, PRODUCT_COLUMNS
+from transformations import CATEGORY_COLUMNS, CLIENT_COLUMNS, PRODUCT_COLUMNS, SALE_COLUMNS
 
 
 TABLES = {
     "categories": CATEGORY_COLUMNS,
     "clients": CLIENT_COLUMNS,
     "produits": PRODUCT_COLUMNS,
+    "ventes": SALE_COLUMNS,
 }
 STAGING_DDL = Path(__file__).resolve().parent / "sql" / "create_staging.sql"
 
