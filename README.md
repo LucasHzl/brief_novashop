@@ -282,3 +282,44 @@ docker compose exec postgres psql -X -h 127.0.0.1 -W -U lucas_analyst \
 docker compose exec postgres psql -X -h 127.0.0.1 -W -U lucas_analyst \
   -d novashop_oltp -c 'SELECT 1;'
 ```
+
+## Sauvegarder et restaurer l’OLAP
+
+Depuis la racine du dépôt, créer le fichier `.pgpass` local à partir de la
+configuration PostgreSQL du projet, puis contrôler la disponibilité du serveur.
+Les outils PostgreSQL 17 s’exécutent dans le service ponctuel `backup-client`.
+
+```sh
+uv run backup_warehouse.py configure &&
+docker compose up -d --wait postgres
+```
+
+Produire les deux archives au format custom dans `backups/` et les restaurer
+dans deux nouvelles bases de test. L’archive partielle contient uniquement
+le schéma `dwh_snapshots`. Les archives et le fichier de mot de passe restent
+locaux.
+
+```sh
+full="$(uv run backup_warehouse.py backup full)" &&
+partial="$(uv run backup_warehouse.py backup partial)" &&
+ls -lh "$full" "$partial" &&
+uv run backup_warehouse.py restore full "$full" &&
+uv run backup_warehouse.py restore partial "$partial"
+```
+
+Après le lot 2, les deux restaurations doivent afficher 595 versions clients,
+dont 550 courantes, et 95 versions produits, dont 85 courantes.
+La restauration complète affiche aussi 5 000 ventes, 12 429 unités et un
+montant total de 746 503,79. Les deux bases de test sont conservées pour
+permettre l’inspection des données restaurées.
+
+Installer les deux horaires dans la crontab utilisateur. La sauvegarde
+complète est planifiée le dimanche à 02 h. La partielle est planifiée chaque
+jour à 03 h. Les heures sont celles de la machine. Le Mac doit être allumé
+et Docker Desktop démarré. Les sorties de cron sont écrites dans
+`logs/backup_cron.log`.
+
+```sh
+uv run backup_warehouse.py install-cron &&
+crontab -l
+```
