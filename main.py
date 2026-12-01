@@ -158,9 +158,7 @@ def write_rejects(destination, rejects):
         temporary_path.unlink(missing_ok=True)
 
 
-def connect_postgres(*, database=None):
-    import psycopg
-
+def postgres_password():
     password = os.environ.get("POSTGRES_PASSWORD")
     env_path = ROOT / ".env"
     if password is None and env_path.is_file():
@@ -174,12 +172,18 @@ def connect_postgres(*, database=None):
                 None,
             )
 
+    return password
+
+
+def connect_postgres(*, database=None):
+    import psycopg
+
     return psycopg.connect(
         host=os.environ.get("PGHOST", "127.0.0.1"),
         port=os.environ.get("PGPORT", "5433"),
         dbname=database or os.environ.get("PGDATABASE", "novashop_oltp"),
         user=os.environ.get("PGUSER", "postgres"),
-        password=password,
+        password=postgres_password(),
         connect_timeout=5,
     )
 

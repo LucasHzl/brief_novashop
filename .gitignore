@@ -5,3 +5,4 @@ __pycache__/
 /warehouse/logs/
 /warehouse/.user.yml
 /logs/
+/.airflow/

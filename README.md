@@ -159,3 +159,86 @@ Le journal doit montrer quatre lignes `skip` pour la relance OLTP et quatre
 lignes `ok` pour la copie, dont 5 000 ventes. Si la connexion ou le chargement
 échoue, le journal indique `error` et la commande renvoie un code d’échec.
 `ETL_LOG_PATH` permet de choisir un autre fichier de journal.
+
+## Orchestrer NovaShop avec Airflow
+
+Le DAG `novashop` exécute `charger_oltp`, `copier_staging` et
+`construire_dbt` dans cet ordre. Il planifie une exécution quotidienne à
+06 h UTC, avec le lot 2 par défaut et une seule exécution simultanée.
+Airflow conserve ses métadonnées locales dans `.airflow/`. Les traitements
+utilisent les deux bases PostgreSQL du projet.
+
+### Premier terminal
+
+Depuis la racine du dépôt, initialiser les environnements et démarrer PostgreSQL.
+
+```sh
+uv sync --locked &&
+mkdir -p .airflow &&
+uv venv --python 3.12 .airflow/venv &&
+uv pip install --python .airflow/venv/bin/python \
+  --constraint https://raw.githubusercontent.com/apache/airflow/constraints-3.1.8/constraints-3.12.txt \
+  apache-airflow==3.1.8 &&
+docker compose up -d --wait
+```
+
+Créer un webhook entrant dans [Slack Apps](https://api.slack.com/apps) pour le
+canal de test. Dans le terminal zsh, coller son URL à l’invite suivante puis
+appuyer sur Entrée. Les caractères collés restent invisibles. Le lanceur
+confirme que le format de l’URL est reconnu avant de démarrer Airflow.
+
+```zsh
+read -rs 'NOVASHOP_SLACK_WEBHOOK_URL?URL du webhook Slack : '
+printf '\n'
+export NOVASHOP_SLACK_WEBHOOK_URL
+sh scripts/airflow_local.sh standalone
+```
+
+Laisser Airflow tourner et ouvrir [l’interface locale](http://127.0.0.1:8080)
+avec les identifiants affichés au démarrage.
+
+### Second terminal
+
+Depuis la racine du dépôt, vérifier que le DAG apparaît sans erreur d’import.
+
+```sh
+sh scripts/airflow_local.sh dags list-import-errors &&
+sh scripts/airflow_local.sh dags list
+```
+
+Pour une base vide, initialiser les snapshots avec le lot 1 avant d’activer
+la planification. Attendre la fin de cette commande avant de poursuivre.
+
+```sh
+sh scripts/airflow_local.sh dags test novashop --conf '{"lot":"lot1"}'
+```
+
+Sur la base contenant déjà le lot 2, activer le DAG et déclencher un passage.
+
+```sh
+sh scripts/airflow_local.sh dags unpause novashop &&
+sh scripts/airflow_local.sh dags trigger novashop --conf '{"lot":"lot2"}'
+```
+
+Attendre l’état `success` dans l’interface et vérifier le journal. La dernière
+étape ajoute une ligne `novashop,construire_dbt` avec le statut `ok`.
+
+```sh
+tail -n 9 logs/etl_log.csv
+```
+
+Déclencher ensuite le test d’alerte.
+
+```sh
+sh scripts/airflow_local.sh dags trigger novashop \
+  --conf '{"lot":"lot2","echec_test":true}'
+```
+
+Le rejeu du lot 2 laisse les données métier identiques. La tâche
+`construire_dbt` échoue volontairement avant d’appeler dbt. Attendre l’état
+`failed`, puis vérifier le message Slack qui nomme `novashop` et
+`construire_dbt`, ainsi que la ligne `error` du journal.
+
+```sh
+tail -n 1 logs/etl_log.csv
+```
