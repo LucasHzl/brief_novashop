@@ -1,5 +1,6 @@
 .env
 __pycache__/
+/data/input/
 /data/rejects/
 /warehouse/target/
 /warehouse/logs/

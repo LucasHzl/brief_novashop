@@ -323,3 +323,20 @@ et Docker Desktop démarré. Les sorties de cron sont écrites dans
 uv run backup_warehouse.py install-cron &&
 crontab -l
 ```
+
+## Protection des données clients
+
+Le [registre RGPD NovaShop](docs/rgpd.md) recense les données, leurs copies
+et leurs usages. Il décrit le tri des fichiers, le traitement des demandes
+clients et les précautions à prendre après une restauration.
+
+Pour compter les lignes dans les quatre tables clients et les ventes
+liées sans afficher de données individuelles, lancer depuis la racine :
+
+```sh
+docker compose exec -T postgres psql -X -U postgres -d postgres \
+  -f - < sql/privacy/inventory.sql
+```
+
+Après le lot 2, l’OLTP et staging contiennent chacun 550 clients. Le snapshot
+et la dimension contiennent chacun 595 versions pour 550 clients distincts.
