@@ -340,3 +340,13 @@ docker compose exec -T postgres psql -X -U postgres -d postgres \
 
 Après le lot 2, l’OLTP et staging contiennent chacun 550 clients. Le snapshot
 et la dimension contiennent chacun 595 versions pour 550 clients distincts.
+
+## Consulter le tableau de bord SLA
+
+Les indicateurs et les objectifs sont décrits dans [le SLA NovaShop](docs/sla.md).
+Depuis la racine du dépôt, régénérer le tableau de bord après le passage ETL.
+
+```sh
+uv run sla_dashboard.py &&
+open logs/sla_dashboard.html
+```
