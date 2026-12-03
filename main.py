@@ -16,6 +16,7 @@ from transformations import (
     newest_clients,
     parse_category,
     parse_client,
+    parse_integer,
     parse_product,
     parse_sale,
 )
@@ -90,20 +91,24 @@ def read_csv(source, columns, parse_row, *, journal=None):
     )
     records = []
     rejects = []
+    rows_read = 0
     with source.open(encoding="utf-8-sig", newline="") as csv_file:
         reader = csv.reader(csv_file, strict=True)
         if next(reader, None) != list(columns):
             raise ValueError(f"En-tête inattendu dans {source.name}")
 
         for row in reader:
+            rows_read += 1
             try:
                 if len(row) != len(columns):
                     raise ValueError("Nombre de colonnes incorrect")
-                records.append(parse_row(row))
+                record = parse_row(row)
+                if record is not None:
+                    records.append(record)
             except ValueError as error:
                 rejects.append((reader.line_num, row, str(error)))
     if entry is not None:
-        entry.traitees = len(records) + len(rejects)
+        entry.traitees = rows_read
         entry.rejetees = len(rejects)
     return records, rejects
 
@@ -131,11 +136,21 @@ def prepare_lot(lot="lot1", existing_category_ids=(), *, journal=None):
     return batches, len(clients) - len(unique_clients)
 
 
-def prepare_sales(lot, client_ids, prices, *, journal=None):
+def prepare_sales(lot, client_ids, prices, *, existing_sale_ids=(), journal=None):
+    seen = set(existing_sale_ids)
+
+    def parse_new_sale(row):
+        sale_id = parse_integer(row[0], "vente_id")
+        if sale_id in seen:
+            return None
+        record = parse_sale(row, client_ids, prices)
+        seen.add(sale_id)
+        return record
+
     records, rejects = read_csv(
         SOURCE / lot / "ventes.csv",
         SALE_COLUMNS,
-        partial(parse_sale, client_ids=client_ids, prices=prices),
+        parse_new_sale,
         journal=journal,
     )
     return records, rejects, INSERT_SALES
@@ -205,6 +220,9 @@ def write_batch(cursor, lot, table, batch, journal):
     entry.fin = datetime.now(timezone.utc)
     entry.statut = "ok" if written or rejects else "skip"
     entry.message = f"{written} écritures, {len(rejects)} rejets"
+    if table == "ventes":
+        ignored = entry.traitees - len(records) - len(rejects)
+        entry.message += f", {ignored} ventes déjà connues ou en double"
     return written
 
 
@@ -226,7 +244,11 @@ def load_lot(lot="lot1"):
             client_ids = {client_id for (client_id,) in cursor}
             cursor.execute("SELECT produit_id, prix FROM oltp.produits FOR SHARE")
             prices = {product_id: price for product_id, price in cursor}
-            batches["ventes"] = prepare_sales(lot, client_ids, prices, journal=journal)
+            cursor.execute("SELECT vente_id FROM oltp.ventes")
+            batches["ventes"] = prepare_sales(
+                lot, client_ids, prices, existing_sale_ids=(sale_id for (sale_id,) in cursor),
+                journal=journal,
+            )
             written["ventes"] = write_batch(cursor, lot, "ventes", batches["ventes"], journal)
     return batches, duplicates, written
 
@@ -248,7 +270,8 @@ def main():
         batches, duplicates, written = load_lot(args.lot)
 
     for table, (records, rejects, _) in batches.items():
-        message = f"{table} : {len(records)} lignes valides, {len(rejects)} rejets"
+        line_label = "nouvelles ventes valides" if table == "ventes" and table in written else "lignes valides"
+        message = f"{table} : {len(records)} {line_label}, {len(rejects)} rejets"
         if table == "clients":
             message += f", {duplicates} doublons écartés"
         if table in written:

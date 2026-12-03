@@ -80,6 +80,10 @@ def restore(mode, archive):
 
     container_archive = "/run/novashop_restore.dump"
     postgres_command("createdb", "--template=template0", database)
+    postgres_command(
+        "psql", "-X", "-v", "ON_ERROR_STOP=1", "--dbname=postgres",
+        "--command", f"REVOKE CONNECT ON DATABASE {database} FROM PUBLIC",
+    )
     print(f"Base de test : {database}", flush=True)
     postgres_command(
         "pg_restore", f"--dbname={database}", "--single-transaction", container_archive,

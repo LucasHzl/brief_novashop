@@ -93,7 +93,8 @@ uv run main.py --lot lot2
 Les ventes sont chargées après les clients et les produits. Pour chaque vente,
 le script contrôle les références, la date, la quantité et la cohérence du
 montant avec le prix du produit, à un centime près. Une vente déjà présente
-garde ses données d’origine. Le lot doit produire 5 000 ventes dans l’OLTP.
+garde ses données d’origine, même si le prix du produit a changé depuis.
+Le lot doit produire 5 000 ventes dans l’OLTP.
 
 Relancer ensuite la copie vers `staging`, `dbt build` et la requête de contrôle
 des dimensions de la section précédente.
@@ -311,7 +312,8 @@ Après le lot 2, les deux restaurations doivent afficher 595 versions clients,
 dont 550 courantes, et 95 versions produits, dont 85 courantes.
 La restauration complète affiche aussi 5 000 ventes, 12 429 unités et un
 montant total de 746 503,79. Les deux bases de test sont conservées pour
-permettre l’inspection des données restaurées.
+permettre l’inspection des données restaurées. Le script retire le droit
+de connexion de `PUBLIC` sur chaque nouvelle base de test.
 
 Installer les deux horaires dans la crontab utilisateur. La sauvegarde
 complète est planifiée le dimanche à 02 h. La partielle est planifiée chaque
