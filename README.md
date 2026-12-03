@@ -350,3 +350,8 @@ Depuis la racine du dépôt, régénérer le tableau de bord après le passage E
 uv run sla_dashboard.py &&
 open logs/sla_dashboard.html
 ```
+
+## Exploitation et rendu
+
+- [Modèle de l’entrepôt et traçabilité des données](docs/entrepot.md)
+- [Maintenance et preuves à réunir](docs/exploitation.md)
