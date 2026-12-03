@@ -1,13 +1,28 @@
 version: 2
 models:
   - name: dim_client
+    data_tests:
+      - versions_coherentes:
+          arguments:
+            identifiant: client_id
     columns:
       - name: client_sk
         data_tests: [not_null, unique]
   - name: dim_produit
+    data_tests:
+      - versions_coherentes:
+          arguments:
+            identifiant: produit_id
     columns:
       - name: produit_sk
         data_tests: [not_null, unique]
+      - name: categorie_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_categorie')
+                field: categorie_id
   - name: dim_categorie
     columns:
       - name: categorie_id

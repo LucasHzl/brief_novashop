@@ -28,6 +28,9 @@ quand `date_fin` est nulle. Les dates de validité indiquent quand dbt a observ�
 le changement. Les ventes gardent les clés attribuées lors de leur premier
 chargement, à partir des versions alors courantes.
 
-Les contrôles dbt couvrent notamment l’unicité des clés, les références
-des ventes et leur complétude. Pour vérifier l’historique et les ventes
+Les contrôles dbt vérifient l’unicité des clés, les références des ventes,
+leur complétude et le lien entre produits et catégories. Le test
+`versions_coherentes` vérifie, pour chaque client et chaque produit, qu’il
+existe une seule version courante et que la fin d’une version correspond
+au début de la suivante. Pour voir un exemple et contrôler les volumes
 en lecture seule après le lot 2, utiliser `sql/verification/warehouse.sql`.
