@@ -324,6 +324,28 @@ uv run backup_warehouse.py install-cron &&
 crontab -l
 ```
 
+Pour vérifier que cron peut lancer une sauvegarde dans son propre
+environnement, programmer un essai à la deuxième minute suivante :
+
+```sh
+uv run backup_warehouse.py test-cron &&
+crontab -l
+```
+
+Garder le Mac éveillé et Docker Desktop démarré. Après l’heure affichée,
+vérifier que le journal contient le marqueur de test suivi du chemin d’une
+nouvelle archive partielle. Réinstaller ensuite les deux horaires habituels
+pour retirer la ligne de test.
+
+```sh
+tail -n 25 logs/backup_cron.log
+```
+
+```sh
+uv run backup_warehouse.py install-cron &&
+crontab -l
+```
+
 ## Protection des données clients
 
 Le [registre RGPD NovaShop](docs/rgpd.md) recense les données, leurs copies

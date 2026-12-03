@@ -4,7 +4,7 @@ import shlex
 import shutil
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -104,7 +104,7 @@ def restore(mode, archive):
     postgres_command("psql", "-X", "-v", "ON_ERROR_STOP=1", f"--dbname={database}", *checks)
 
 
-def cron_entries():
+def cron_entries(test_at=None):
     docker = shutil.which("docker")
     if docker is None:
         raise RuntimeError("Docker introuvable dans le PATH")
@@ -112,18 +112,26 @@ def cron_entries():
     log = ROOT / "logs" / "backup_cron.log"
     path = f"{Path(docker).parent}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
     command = shlex.join((sys.executable, str(Path(__file__).resolve()), "backup"))
-    command = f"PATH={shlex.quote(path)} {command}"
+    command = f"cd {shlex.quote(str(ROOT))} && PATH={shlex.quote(path)} {command}"
     redirect = f">> {shlex.quote(str(log))} 2>&1"
-    lines = (
+    lines = [
         CRON_START,
-        f"0 2 * * 0 {command} full {redirect}",
-        f"0 3 * * * {command} partial {redirect}",
-        CRON_END,
-    )
+        f"0 2 * * 0 ({command} full) {redirect}",
+        f"0 3 * * * ({command} partial) {redirect}",
+    ]
+    if test_at is not None:
+        # La condition de date empêche le rejeu de ce test l’année suivante.
+        schedule = f"{test_at.minute} {test_at.hour} {test_at.day} {test_at.month} *"
+        guard = f'[ "$(date +%Y-%m-%d)" = {test_at:%Y-%m-%d} ]'
+        marker = shlex.quote(f"Test cron NovaShop · {test_at:%Y-%m-%d %H:%M}")
+        lines.append(
+            f"{schedule} ({guard} && echo {marker} && {command} partial) {redirect}"
+        )
+    lines.append(CRON_END)
     return [line.replace("%", "\\%") for line in lines]
 
 
-def install_cron():
+def install_cron(test_at=None):
     existing = subprocess.run(
         ["crontab", "-l"], capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"}
     )
@@ -140,7 +148,7 @@ def install_cron():
         del lines[start:end + 1]
 
     (ROOT / "logs").mkdir(exist_ok=True)
-    lines.extend(cron_entries())
+    lines.extend(cron_entries(test_at))
     subprocess.run(["crontab", "-"], input="\n".join(lines) + "\n", text=True, check=True)
     print("Planification NovaShop installée.")
 
@@ -150,6 +158,7 @@ if __name__ == "__main__":
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("configure")
     commands.add_parser("install-cron")
+    commands.add_parser("test-cron")
     commands.add_parser("show-cron")
     commands.add_parser("backup").add_argument("mode", choices=MODES)
     restore_args = commands.add_parser("restore")
@@ -168,3 +177,7 @@ if __name__ == "__main__":
             print("\n".join(cron_entries()))
         case "install-cron":
             install_cron()
+        case "test-cron":
+            test_at = (datetime.now() + timedelta(minutes=2)).replace(second=0, microsecond=0)
+            install_cron(test_at)
+            print(f"Sauvegarde partielle de test prévue le {test_at:%d/%m/%Y à %H:%M}, heure locale.")
